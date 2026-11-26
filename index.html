@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Upload your Word portfolio and get it back formatted to the school rules: headings, spacing, table of contents and page numbers.">
+<title>TidyFormat: portfolio formatter</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700&family=Onest:wght@400;500&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="container head">
+    <h1>TidyFormat</h1>
+  </div>
+</header>
+
+<main class="container work">
+  <section class="card setup">
+    <div class="sect">
+      <h2>1. Your Word file</h2>
+      <div id="drop" tabindex="0" role="button" title="Click to choose a different file">
+        <svg class="tick" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12.5l5 5L20 6.5"/></svg>
+        <b id="dropText">Click to choose a .docx</b><span id="dropHint">or drop it here</span>
+      </div>
+      <input id="file" type="file" accept=".docx" class="hide">
+    </div>
+
+    <div class="sect">
+      <h2>2. Options</h2>
+      <div class="seg">
+        <label><input type="radio" name="kind" value="portfolio" checked><span>Portfolio</span><small>line spacing <span class="code">1.15</span></small></label>
+        <label><input type="radio" name="kind" value="poster"><span>A4 poster</span><small>line spacing <span class="code">2.0</span></small></label>
+      </div>
+      <div id="portfolioOpts">
+        <label class="opt"><input type="checkbox" id="toc" checked><div>Table of contents<small>Replaces an existing one</small></div></label>
+        <label class="opt"><input type="checkbox" id="pn"><div>Page numbers<small>Bottom right, like “Page 9 of 79”</small></div></label>
+        <label class="opt"><input type="checkbox" id="cover"><div>Cover page<small>First page filled by a photo (stretched to fit, not cropped)</small></div></label>
+        <div id="photoRow" class="hide"><input type="file" id="photo" accept="image/*"></div>
+      </div>
+    </div>
+
+    <div class="sect">
+      <button id="go" class="btn" disabled>Format document</button>
+      <div id="status">Getting ready…</div>
+    </div>
+  </section>
+
+  <div class="out" aria-live="polite">
+    <p class="empty">Your formatted file will appear here.</p>
+
+    <section id="reviewCard" class="card hide">
+      <h2>3. Confirm headings</h2>
+      <p class="review-lead">Set the level of each heading, or “Body text” if it isn’t one.</p>
+      <div class="scroll">
+        <table class="spec">
+          <thead><tr><th scope="col">Level</th><th scope="col">Heading</th></tr></thead>
+          <tbody id="hlist"></tbody>
+        </table>
+      </div>
+      <button id="apply" class="btn">Format document</button>
+    </section>
+
+    <section id="result" class="card hide">
+      <pre id="summary"></pre>
+      <a id="dl" class="btn" download>Download formatted file</a>
+    </section>
+  </div>
+</main>
+
+<div id="dropAll" aria-hidden="true"><p>Drop your .docx anywhere</p></div>
+<p id="announce" class="visually-hidden" role="status"></p>
+
+<footer class="container foot">
+  <div class="foot-row">
+    <p>© 2026 Mostafa Shaat. Made by Mostafa Shaat.</p>
+    <a class="link" href="https://www.linkedin.com/in/mostafa-shaat-6234b2314/" target="_blank" rel="noopener noreferrer">Mostafa Shaat on LinkedIn</a>
+  </div>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const worker = new Worker("worker.js");
+let ready = false, file = null, busy = false, lastUrl = null, reqId = 0, headings = [], reviewing = false, stash = null;
+const LEVELS = [["body","Body text"],["h0","Main heading (20pt)"],["h1","Heading 1 (18pt)"],["h2","Heading 2 (16pt)"],["h3","Heading 3 (14pt bold)"]];
+
+const setStatus = (t, err) => { $("status").textContent = t; $("status").className = err ? "err" : ""; };
+const refresh = () => { $("go").disabled = !(ready && file) || busy; };
+const poster = () => document.querySelector('input[name=kind]:checked').value === "poster";
+
+worker.onmessage = ({ data }) => {
+  if (data.type === "status") setStatus(data.text);
+  else if (data.type === "ready") { ready = true; setStatus(file ? "" : "Ready. Choose a file."); refresh(); }
+  else if (data.type === "fatal") setStatus("Could not load Python: " + data.text + " (check your internet connection and reload).", true);
+  else if (data.type === "error") { busy = false; refresh(); setStatus("Something went wrong: " + data.text, true); }
+  else if (data.type === "done" && data.id === reqId) showResult(data);
+};
+
+function showResult({ meta, out }) {
+  busy = false; refresh(); setStatus("");
+  headings = meta.headings;
+  if (reviewing && headings.length) {
+    stash = { meta, out };
+    const list = $("hlist"); list.textContent = "";
+    headings.forEach(h => {
+      const row = list.insertRow();
+      const sel = document.createElement("select"); sel.dataset.idx = h.idx; sel.dataset.orig = h.level;
+      sel.setAttribute("aria-label", "Level for " + h.text);
+      LEVELS.forEach(([v, l]) => { const o = new Option(l, v); if (v === h.level) o.selected = true; sel.add(o); });
+      row.insertCell().append(sel);
+      const c = row.insertCell(); c.textContent = h.text; c.title = h.text;
+    });
+    $("reviewCard").classList.remove("hide");
+    $("reviewCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+  finish(meta, out);
+}
+
+function finish(meta, out) {
+  if (lastUrl) URL.revokeObjectURL(lastUrl);
+  lastUrl = URL.createObjectURL(new Blob([out], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }));
+  $("dl").href = lastUrl; $("dl").download = meta.outName;
+  $("summary").textContent = meta.summary;
+  $("reviewCard").classList.add("hide");
+  $("result").classList.remove("hide");
+}
+
+function start(overrides, review) {
+  reviewing = !!review;
+  if (!ready || !file || busy) return;
+  const wantCover = $("cover").checked;
+  const photoFile = $("photo").files[0];
+  busy = true; refresh(); setStatus(review ? "Looking for headings…" : "Formatting… this can take a few seconds.");
+  Promise.all([file.arrayBuffer(), wantCover && photoFile ? photoFile.arrayBuffer() : null]).then(([buf, pbuf]) => {
+    worker.postMessage({
+      id: ++reqId, file: new Uint8Array(buf), name: file.name, poster: poster(),
+      toc: $("toc").checked, pageNumbers: $("pn").checked, cover: wantCover,
+      photo: pbuf ? new Uint8Array(pbuf) : null, overrides: overrides || {}
+    });
+  });
+}
+
+const DROP_PROMPT = "Click to choose a .docx";
+
+function showPicked(name) {
+  const d = $("drop");
+  d.classList.remove("picked", "bad"); void d.offsetWidth;     // restart the little entrance when a second file replaces the first
+  d.classList.add("picked");
+  const label = $("dropText");
+  label.replaceChildren();                                   // the name may break after _ - . or a space, not in the middle of a word
+  name.split(/([_\-.\s])/).forEach(part => { label.append(part); if (/^[_\-.\s]$/.test(part)) label.append(document.createElement("wbr")); });
+  d.setAttribute("aria-label", "Chosen file: " + name + ". Press to choose a different file.");
+  $("announce").textContent = "File chosen: " + name;
+}
+
+function showNoFile() {
+  const d = $("drop");
+  d.classList.remove("picked"); d.classList.add("bad");
+  $("dropText").textContent = DROP_PROMPT;
+  d.removeAttribute("aria-label");
+  $("announce").textContent = "That file cannot be used.";
+}
+
+function pick(f) {
+  if (!f) return;
+  if (busy) { setStatus("Wait for the current file to finish, then choose another.", true); return; }
+  if (!/\.docx$/i.test(f.name) || f.name.startsWith("~$")) {
+    file = null; showNoFile(); $("result").classList.add("hide"); $("reviewCard").classList.add("hide"); refresh();
+    setStatus("Please choose a real .docx file (not .doc, and not a ~$ temp file).", true); return;
+  }
+  file = f; showPicked(f.name); $("result").classList.add("hide"); $("reviewCard").classList.add("hide");
+  setStatus(ready ? "" : "Getting ready…"); refresh();
+}
+
+$("drop").onclick = () => $("file").click();
+$("drop").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
+$("file").onchange = e => { pick(e.target.files[0]); e.target.value = ""; };
+
+// A file dropped anywhere on the page is chosen (and the browser never opens it instead).
+let dragDepth = 0;
+const carriesFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+const stopDragging = () => { dragDepth = 0; document.body.classList.remove("dragging"); };
+window.addEventListener("dragenter", e => { if (!carriesFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+window.addEventListener("dragover", e => { if (!carriesFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+window.addEventListener("dragleave", e => { if (!carriesFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) stopDragging(); });
+window.addEventListener("drop", e => {
+  if (!carriesFiles(e)) return;
+  e.preventDefault(); stopDragging();
+  const files = Array.from(e.dataTransfer.files);
+  pick(files.find(f => /\.docx$/i.test(f.name) && !f.name.startsWith("~$")) || files[0]);   // several files: the first real .docx
+});
+window.addEventListener("blur", stopDragging);
+$("cover").onchange = () => $("photoRow").classList.toggle("hide", !$("cover").checked);
+$("go").onclick = () => { $("result").classList.add("hide"); $("reviewCard").classList.add("hide"); start(undefined, true); };
+$("apply").onclick = () => {
+  const o = {}; let changed = false;
+  document.querySelectorAll("#hlist select").forEach(sel => { o[sel.dataset.idx] = sel.value; if (sel.value !== sel.dataset.orig) changed = true; });
+  if (!changed && stash) finish(stash.meta, stash.out);
+  else start(o, false);
+};
+</script>
+</body>
+</html>
